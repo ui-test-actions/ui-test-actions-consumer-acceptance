@@ -61,7 +61,7 @@ jobs:
               fh.write(f"CONSUMER_TOKEN_SHA256={sha}\n")
               fh.write(f"CONSUMER_TOKEN_FILE={tf}\n")
           PY
-          python3 - "$RUNNER_TEMP/consumer-desktop-report.json" "$CONSUMER_TOKEN_FILE" <<'PY' > "$RUNNER_TEMP/consumer-desktop.log" 2>&1 &
+          python3 - "$RUNNER_TEMP/consumer-desktop-report.json" "$RUNNER_TEMP/consumer-tok.txt" <<'PY' > "$RUNNER_TEMP/consumer-desktop.log" 2>&1 &
           import json, os, sys, time, urllib.request
           from pathlib import Path
           sys.path.insert(0, str(Path("_uita_sdk").resolve()))
