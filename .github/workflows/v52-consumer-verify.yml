@@ -1,0 +1,156 @@
+name: Verify v5.2.0 consumer compatibility (Desktop regression & Physical iOS public contract)
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: ui-test-actions ref (commit SHA or release tag) to verify
+        type: string
+        default: '2e6d5d47fdf1d32c68ecbeeb52cb310b1a58fca7'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-consumer-regression:
+    name: Desktop consumer regression (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux
+          - os: macos-15
+            target: macos
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Checkout ui-test-actions SDK at verified ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ inputs.ref }}
+          path: _uita_sdk
+          persist-credentials: false
+
+      - name: Build consumer desktop fixture
+        shell: bash
+        run: bash ci/build-desktop-app.sh
+
+      - name: Start self-closing consumer LiveUI verifier
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, secrets
+          from pathlib import Path
+          tok = secrets.token_hex(32)
+          sha = hashlib.sha256(tok.encode("ascii")).hexdigest()
+          print(f"::add-mask::{tok}")
+          tf = Path(os.environ["RUNNER_TEMP"]) / "consumer-tok.txt"
+          tf.write_text(tok, encoding="utf-8")
+          os.chmod(tf, 0o600)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"CONSUMER_TOKEN_SHA256={sha}\n")
+              fh.write(f"CONSUMER_TOKEN_FILE={tf}\n")
+          PY
+          python3 - "$RUNNER_TEMP/consumer-desktop-report.json" "$CONSUMER_TOKEN_FILE" <<'PY' > "$RUNNER_TEMP/consumer-desktop.log" 2>&1 &
+          import json, os, sys, time, urllib.request
+          from pathlib import Path
+          sys.path.insert(0, str(Path("_uita_sdk").resolve()))
+          from ui_sdk import LiveUI
+
+          out_path = Path(sys.argv[1])
+          token_file = Path(sys.argv[2])
+          token = token_file.read_text(encoding="utf-8").strip()
+          runner_temp = Path(os.environ["RUNNER_TEMP"])
+          report = {"ok": False, "checks": {}, "errors": []}
+
+          conn_file = None
+          deadline = time.monotonic() + 240.0
+          while time.monotonic() < deadline:
+              for cf in sorted(runner_temp.glob("ui-session-*/connection.json")):
+                  try:
+                      cand = str(json.loads(cf.read_text(encoding="utf-8")).get("url") or "").rstrip("/")
+                      if cand:
+                          req = urllib.request.Request(f"{cand}/v1/health", headers={"Authorization": f"Bearer {token}"})
+                          with urllib.request.urlopen(req, timeout=5) as r:
+                              if r.status == 200:
+                                  conn_file = cf
+                                  break
+                  except Exception:
+                      pass
+              if conn_file is not None:
+                  break
+              time.sleep(1.0)
+
+          if conn_file is None:
+              report["errors"].append("Timed out waiting for connection.json")
+              out_path.write_text(json.dumps(report, indent=2))
+              raise SystemExit(1)
+
+          ui = None
+          try:
+              ui = LiveUI.open(conn_file, token_file, timeout=30, retries=2)
+              caps = ui.capabilities()
+              report["checks"]["capabilities"] = {"ok": "screenshot.capture" in (caps.get("commands") or []), "target": caps.get("target")}
+              shot = ui.screenshot()
+              report["checks"]["screenshot"] = {"ok": isinstance(shot, bytes) and shot.startswith(b"\x89PNG"), "bytes": len(shot or b"")}
+              report["ok"] = all(c["ok"] for c in report["checks"].values())
+          except Exception as exc:
+              report["errors"].append(f"{type(exc).__name__}: {exc}")
+          finally:
+              out_path.write_text(json.dumps(report, indent=2))
+              if ui is not None:
+                  try:
+                      ui.close_session()
+                  except Exception:
+                      pass
+          PY
+
+      - name: "Run ui-test-actions composite action (Desktop)"
+        uses: ui-test-actions/ui-test-actions@2e6d5d47fdf1d32c68ecbeeb52cb310b1a58fca7
+        with:
+          target: ${{ matrix.target }}
+          token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
+          duration-minutes: '6'
+          transport: local
+          file-exchange: '1'
+          device-isolation: '1'
+          launch: bash ci/launch-desktop-app.sh
+          ready: bash ci/check-desktop-ready.sh
+
+      - name: Assert desktop consumer report passed
+        shell: bash
+        run: |
+          cat "$RUNNER_TEMP/consumer-desktop-report.json"
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); assert r.get("ok"), r' "$RUNNER_TEMP/consumer-desktop-report.json"
+
+  physical-ios-public-contract:
+    name: Physical iOS public API & wireless/IKEv2 contract (zero personal secrets)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned pymobiledevice3 and Pillow
+        run: python3 -m pip install --no-cache-dir "pymobiledevice3==11.69.1" "Pillow==12.2.0"
+
+      - name: Verify public action.yml inputs, Linux remote-ios-host bypass, RemoteAX redaction, and IKEv2 schema
+        run: |
+          python3 -m unittest tests/test_v51_ios_improvements.py tests/test_v52_physical_ios_complete.py -v
