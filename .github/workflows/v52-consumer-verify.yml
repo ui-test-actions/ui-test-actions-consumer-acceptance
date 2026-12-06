@@ -5,7 +5,7 @@ on:
       ref:
         description: ui-test-actions ref (commit SHA or release tag) to verify
         type: string
-        default: '2e6d5d47fdf1d32c68ecbeeb52cb310b1a58fca7'
+        default: '1f5a4f7d323b09749d26b0875bfd85fac19aa726'
         required: true
 
 permissions:
@@ -116,7 +116,7 @@ jobs:
           PY
 
       - name: "Run ui-test-actions composite action (Desktop)"
-        uses: ui-test-actions/ui-test-actions@2e6d5d47fdf1d32c68ecbeeb52cb310b1a58fca7
+        uses: ui-test-actions/ui-test-actions@1f5a4f7d323b09749d26b0875bfd85fac19aa726
         with:
           target: ${{ matrix.target }}
           token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
@@ -153,4 +153,4 @@ jobs:
 
       - name: Verify public action.yml inputs, Linux remote-ios-host bypass, RemoteAX redaction, and IKEv2 schema
         run: |
-          python3 -m unittest tests/test_v51_ios_improvements.py tests/test_v52_physical_ios_complete.py -v
+          python3 -m unittest tests/test_v51_ios_improvements.py tests/test_v52_physical_ios_complete.py tests/test_issues_85_to_89.py -v
