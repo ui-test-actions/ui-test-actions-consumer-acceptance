@@ -5,7 +5,7 @@ on:
       ref:
         description: ui-test-actions ref (commit SHA or release tag) to verify
         type: string
-        default: '1f5a4f7d323b09749d26b0875bfd85fac19aa726'
+        default: 'v5.2.0'
         required: true
 
 permissions:
@@ -116,7 +116,7 @@ jobs:
           PY
 
       - name: "Run ui-test-actions composite action (Desktop)"
-        uses: ui-test-actions/ui-test-actions@1f5a4f7d323b09749d26b0875bfd85fac19aa726
+        uses: ui-test-actions/ui-test-actions@v5.2.0
         with:
           target: ${{ matrix.target }}
           token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
