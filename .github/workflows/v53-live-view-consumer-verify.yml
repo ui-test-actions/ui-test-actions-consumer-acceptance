@@ -1,5 +1,8 @@
 name: Verify live view consumer compatibility
 on:
+  push:
+    branches: [acceptance/live-view]
+    paths: ['.github/workflows/v53-live-view-consumer-verify.yml']
   workflow_dispatch:
     inputs:
       ref:
@@ -39,7 +42,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ui-test-actions/ui-test-actions
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || '417e1d2cc2239f73c2a11b27700f3670a9ef22eb' }}
           path: _uita_sdk
           persist-credentials: false
 
