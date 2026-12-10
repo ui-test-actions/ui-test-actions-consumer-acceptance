@@ -1,0 +1,184 @@
+name: Live watch iOS Simulator demo session (Wikipedia iOS)
+
+on:
+  push:
+    branches: [demo/live-watch]
+    paths: ['.github/workflows/live-watch-ios-sim-demo.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_REPO: https://github.com/wikimedia/wikipedia-ios.git
+  APP_REF: 51cfe691bb15611a4baa4770b96a5300aa905016
+
+jobs:
+  session:
+    name: Watchable iOS Simulator session (Wikipedia iOS)
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - name: Select the newest installed Xcode and list the simulators
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Runner image: ${ImageOS:-unknown} / macOS $(sw_vers -productVersion)"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          newest=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [[ -n "$newest" ]]; then sudo xcode-select -s "$newest"; fi
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Fetch the pinned Wikipedia iOS source
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wiki-ios"
+          mkdir -p "$work"
+          git init -q "$work/source"
+          git -C "$work/source" fetch --depth 1 "$APP_REPO" "$APP_REF"
+          git -C "$work/source" checkout --detach FETCH_HEAD
+          test "$(git -C "$work/source" rev-parse HEAD)" = "$APP_REF"
+          git -C "$work/source" log -1 --format='Building %H %ad %s'
+
+      - name: Build Wikipedia for the iOS Simulator (no signing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wiki-ios"
+          started=$(date +%s)
+          set +e
+          xcodebuild \
+            -project "$work/source/Wikipedia.xcodeproj" \
+            -scheme Wikipedia \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$work/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -skipMacroValidation \
+            build > "$work/xcodebuild.log" 2>&1
+          status=$?
+          set -e
+          echo "xcodebuild exit $status after $(( $(date +%s) - started ))s"
+          tail -n 40 "$work/xcodebuild.log"
+          if [[ $status -ne 0 ]]; then
+            grep -nE '(error|fatal error):' "$work/xcodebuild.log" | head -n 60 || true
+            exit "$status"
+          fi
+          app="$work/build/Build/Products/Debug-iphonesimulator/Wikipedia.app"
+          test -d "$app"
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+          echo "Built bundle identifier: $bundle"
+          du -sh "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$work/ios-sim-app.zip"
+          du -sh "$work/ios-sim-app.zip"
+          echo "WIKI_BUNDLE_ID=$bundle" >> "$GITHUB_ENV"
+          echo "WIKI_APP=$app" >> "$GITHUB_ENV"
+
+      - name: Boot the simulator and install the build
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wiki-ios"
+          xcrun simctl list devices available -j > "$work/devices.json"
+          python3 - "$work/devices.json" > "$work/simulator.txt" <<'PY'
+          import json, sys
+          devices = json.loads(open(sys.argv[1], encoding="utf-8").read())["devices"]
+          iphones = [d for key in reversed(sorted(devices)) if ".iOS-" in key
+                     for d in devices[key] if d["name"].startswith("iPhone") and d.get("isAvailable")]
+          preferred = [d for d in iphones if d["name"] == "iPhone 17"] or iphones
+          print(preferred[0]["udid"])
+          print(preferred[0]["name"])
+          PY
+          simulator=$(head -n 1 "$work/simulator.txt")
+          echo "Simulator: $simulator ($(tail -n 1 "$work/simulator.txt"))"
+          xcrun simctl boot "$simulator" || true
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl install "$simulator" "$WIKI_APP"
+          open -a Simulator --args -CurrentDeviceUDID "$simulator"
+          echo "IOS_SIM_UDID=$simulator" >> "$GITHUB_ENV"
+
+      - name: Install the checksum-verified AXe v2.1.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wiki-ios"
+          mkdir -p "$work/axe"
+          asset=AXe-macOS-v2.1.1-universal.tar.gz
+          curl -fsSL --retry 3 "https://github.com/cameroncooke/AXe/releases/download/v2.1.1/$asset" -o "$work/$asset"
+          printf '%s  %s\n' 8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa "$work/$asset" |
+            shasum -a 256 -c -
+          tar -xzf "$work/$asset" -C "$work/axe"
+          axe=$(find "$work/axe" -name axe -type f -print -quit)
+          test -x "$axe"
+          echo "IOS_AXE=$axe" >> "$GITHUB_ENV"
+
+      - name: Write the launch and readiness scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/wiki-ios"
+          cat > "$work/launch.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          xcrun simctl terminate "$IOS_SIM_UDID" "$WIKI_BUNDLE_ID" >/dev/null 2>&1 || true
+          xcrun simctl launch "$IOS_SIM_UDID" "$WIKI_BUNDLE_ID"
+          SH
+          cat > "$work/ready.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          for attempt in $(seq 1 40); do
+            if xcrun simctl spawn "$IOS_SIM_UDID" launchctl list 2>/dev/null |
+                 grep -F "UIKitApplication:$WIKI_BUNDLE_ID" >/dev/null; then
+              if "$IOS_AXE" describe-ui --udid "$IOS_SIM_UDID" > "$RUNNER_TEMP/ui-ready.json" 2>/dev/null; then
+                size=$(wc -c < "$RUNNER_TEMP/ui-ready.json" | tr -d ' ')
+                if [[ "$size" -gt 2500 ]]; then
+                  echo "Wikipedia is running with a readable tree ($size bytes, attempt $attempt)"
+                  exit 0
+                fi
+              fi
+            fi
+            echo "Waiting for the Wikipedia accessibility tree (attempt $attempt)"
+            sleep 3
+          done
+          echo "Wikipedia never produced a readable tree" >&2
+          exit 1
+          SH
+          chmod +x "$work/launch.sh" "$work/ready.sh"
+
+      - name: Upload the built Simulator app for the x86Sim track
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-sim-app
+          path: ${{ runner.temp }}/wiki-ios/ios-sim-app.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      # Only the SHA-256 digest of the session token is here; the token itself never reaches GitHub.
+      - name: Serve the simulator over a Quick Tunnel with live view
+        uses: ui-test-actions/ui-test-actions@v5.3.0
+        with:
+          target: ios
+          device: ${{ env.IOS_SIM_UDID }}
+          ios-axe-path: ${{ env.IOS_AXE }}
+          app-ids: ${{ env.WIKI_BUNDLE_ID }}
+          token-sha256: '9b593d6fbfcb7d8634a939c2fbf5fbe5c8512425e6d0a8529a0829b958331550'
+          duration-minutes: '60'
+          transport: cloudflare-quick
+          live-view: 'true'
+          launch: bash ${{ runner.temp }}/wiki-ios/launch.sh
+          ready: bash ${{ runner.temp }}/wiki-ios/ready.sh
+
+      - name: Keep the build log when the job fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-sim-build-log
+          path: |
+            ${{ runner.temp }}/wiki-ios/xcodebuild.log
+            ${{ runner.temp }}/wiki-ios/devices.json
+          if-no-files-found: ignore
+          retention-days: 7
