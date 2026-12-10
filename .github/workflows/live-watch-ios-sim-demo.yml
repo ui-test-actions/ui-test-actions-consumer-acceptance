@@ -119,6 +119,29 @@ jobs:
           test -x "$axe"
           echo "IOS_AXE=$axe" >> "$GITHUB_ENV"
 
+      - name: Preflight the app's accessibility tree (diagnostics only)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          work="$RUNNER_TEMP/wiki-ios"
+          "$IOS_AXE" --version || true
+          xcrun simctl terminate "$IOS_SIM_UDID" "$WIKI_BUNDLE_ID" >/dev/null 2>&1 || true
+          xcrun simctl launch "$IOS_SIM_UDID" "$WIKI_BUNDLE_ID" || true
+          for attempt in $(seq 1 12); do
+            sleep 5
+            timeout 60 "$IOS_AXE" describe-ui --udid "$IOS_SIM_UDID" > "$work/preflight.json" 2> "$work/preflight.err"
+            size=$(wc -c < "$work/preflight.json" | tr -d ' ')
+            echo "preflight attempt $attempt: tree=${size} bytes, err=$(head -c 200 "$work/preflight.err")"
+            if [[ "${size:-0}" -gt 1500 ]]; then break; fi
+          done
+          head -c 4000 "$work/preflight.json" || true
+          echo
+          xcrun simctl spawn "$IOS_SIM_UDID" launchctl list 2>/dev/null | grep -F 'UIKitApplication' | head -20 || true
+          xcrun simctl io "$IOS_SIM_UDID" screenshot "$work/preflight.png" || true
+          xcrun simctl spawn "$IOS_SIM_UDID" log show --last 4m --style compact \
+            --predicate 'process == "Wikipedia"' 2>/dev/null | tail -60 || true
+
       - name: Write the launch and readiness scripts
         shell: bash
         run: |
@@ -132,22 +155,37 @@ jobs:
           SH
           cat > "$work/ready.sh" <<'SH'
           #!/usr/bin/env bash
-          set -euo pipefail
-          for attempt in $(seq 1 40); do
-            if xcrun simctl spawn "$IOS_SIM_UDID" launchctl list 2>/dev/null |
-                 grep -F "UIKitApplication:$WIKI_BUNDLE_ID" >/dev/null; then
-              if "$IOS_AXE" describe-ui --udid "$IOS_SIM_UDID" > "$RUNNER_TEMP/ui-ready.json" 2>/dev/null; then
+          set -uo pipefail
+          log="$RUNNER_TEMP/wiki-ios/ready.log"
+          : > "$log"
+          alive() {
+            xcrun simctl spawn "$IOS_SIM_UDID" launchctl list 2>/dev/null |
+              grep -F "UIKitApplication:$WIKI_BUNDLE_ID" >/dev/null
+          }
+          for attempt in $(seq 1 50); do
+            if [[ $attempt -gt 1 && $((attempt % 10)) -eq 1 ]]; then
+              echo "relaunching the app (attempt $attempt)" >> "$log"
+              xcrun simctl terminate "$IOS_SIM_UDID" "$WIKI_BUNDLE_ID" >> "$log" 2>&1 || true
+              xcrun simctl launch "$IOS_SIM_UDID" "$WIKI_BUNDLE_ID" >> "$log" 2>&1 || true
+            fi
+            if alive; then
+              if timeout 40 "$IOS_AXE" describe-ui --udid "$IOS_SIM_UDID" > "$RUNNER_TEMP/ui-ready.json" 2>> "$log"; then
                 size=$(wc -c < "$RUNNER_TEMP/ui-ready.json" | tr -d ' ')
-                if [[ "$size" -gt 2500 ]]; then
+                echo "attempt $attempt: alive, tree ${size} bytes" >> "$log"
+                if [[ "${size:-0}" -gt 1500 ]]; then
                   echo "Wikipedia is running with a readable tree ($size bytes, attempt $attempt)"
                   exit 0
                 fi
+              else
+                echo "attempt $attempt: alive, describe-ui failed" >> "$log"
               fi
+            else
+              echo "attempt $attempt: app process not registered" >> "$log"
             fi
-            echo "Waiting for the Wikipedia accessibility tree (attempt $attempt)"
-            sleep 3
+            sleep 5
           done
           echo "Wikipedia never produced a readable tree" >&2
+          tail -n 40 "$log" >&2
           exit 1
           SH
           chmod +x "$work/launch.sh" "$work/ready.sh"
@@ -170,6 +208,7 @@ jobs:
           app-ids: ${{ env.WIKI_BUNDLE_ID }}
           token-sha256: '9b593d6fbfcb7d8634a939c2fbf5fbe5c8512425e6d0a8529a0829b958331550'
           duration-minutes: '60'
+          startup-timeout-seconds: '600'
           transport: cloudflare-quick
           live-view: 'true'
           launch: bash ${{ runner.temp }}/wiki-ios/launch.sh
@@ -183,5 +222,8 @@ jobs:
           path: |
             ${{ runner.temp }}/wiki-ios/xcodebuild.log
             ${{ runner.temp }}/wiki-ios/devices.json
+            ${{ runner.temp }}/wiki-ios/preflight.json
+            ${{ runner.temp }}/wiki-ios/preflight.png
+            ${{ runner.temp }}/wiki-ios/ready.log
           if-no-files-found: ignore
           retention-days: 7
