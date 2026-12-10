@@ -1,0 +1,38 @@
+name: Live watch demo session
+on:
+  push:
+    branches: [demo/live-watch]
+    paths: ['.github/workflows/live-watch-demo.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  session:
+    name: Watchable desktop session (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Build consumer desktop fixture
+        shell: bash
+        run: bash ci/build-desktop-app.sh
+
+      # Only the SHA-256 digest of the session token is here; the token itself never reaches GitHub.
+      - name: Serve the app over a Quick Tunnel with live view
+        uses: ui-test-actions/ui-test-actions@46a40e1970fbb963a989ba5247ed59aa5c42e3ce
+        with:
+          target: linux
+          token-sha256: '82c7b10c0426413d64ab8748bac36582768db8b674b2a58d0a83d45b2b980d75'
+          duration-minutes: '30'
+          transport: cloudflare-quick
+          live-view: 'true'
+          launch: bash ci/launch-desktop-app.sh
+          ready: bash ci/check-desktop-ready.sh
