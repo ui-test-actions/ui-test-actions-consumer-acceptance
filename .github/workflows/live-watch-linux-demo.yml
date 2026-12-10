@@ -1,0 +1,43 @@
+name: Live watch linux demo session
+on:
+  push:
+    branches: [demo/live-watch]
+    paths: ['.github/workflows/live-watch-linux-demo.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  session:
+    name: Watchable linux session (Notepad Next, ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      REAL_APP_TARGET: linux
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: v5.3.0
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Prepare the pinned, checksum-verified Notepad Next release
+        shell: bash
+        run: bash verification/real-apps/prepare.sh "$REAL_APP_TARGET"
+
+      # Only the SHA-256 digest of the session token is here; the token itself never reaches GitHub.
+      - name: Serve Notepad Next over a Quick Tunnel with live view
+        uses: ui-test-actions/ui-test-actions@v5.3.0
+        with:
+          target: linux
+          token-sha256: '242b9438f51aa0b934e53a8e426f95f2d80436ec5fbfa84bb5896aee23964c5b'
+          duration-minutes: '60'
+          transport: cloudflare-quick
+          live-view: 'true'
+          launch: bash verification/real-apps/launch.sh "$REAL_APP_TARGET"
+          ready: bash verification/real-apps/ready.sh "$REAL_APP_TARGET"
