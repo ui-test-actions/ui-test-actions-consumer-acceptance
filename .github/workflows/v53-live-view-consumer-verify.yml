@@ -1,27 +1,23 @@
 name: Verify live view consumer compatibility
 on:
   push:
-    branches: [acceptance/live-view]
+    branches: [main, acceptance/live-view]
     paths: ['.github/workflows/v53-live-view-consumer-verify.yml']
   workflow_dispatch:
-    inputs:
-      ref:
-        description: ui-test-actions commit SHA the action step below is pinned to (SDK checkout)
-        type: string
-        default: '417e1d2cc2239f73c2a11b27700f3670a9ef22eb'
-        required: true
 
 permissions:
   contents: read
 
 jobs:
   live-view-consumer:
-    name: Live view consumer (${{ matrix.os }})
+    name: Live view consumer (${{ matrix.os }}, @${{ matrix.action_ref }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+        action_ref: [v5.3.0, v5]
         include:
           - os: ubuntu-24.04
             target: linux
@@ -38,11 +34,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Checkout ui-test-actions SDK at verified ref
+      - name: Checkout ui-test-actions SDK at the action's release ref
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ui-test-actions/ui-test-actions
-          ref: ${{ inputs.ref || '417e1d2cc2239f73c2a11b27700f3670a9ef22eb' }}
+          ref: ${{ matrix.action_ref }}
           path: _uita_sdk
           persist-credentials: false
 
@@ -189,8 +185,21 @@ jobs:
                       pass
           PY
 
-      - name: Run ui-test-actions composite action (live view defaults)
-        uses: ui-test-actions/ui-test-actions@417e1d2cc2239f73c2a11b27700f3670a9ef22eb
+      # `uses:` cannot take an expression, so each published ref gets its own step.
+      - name: Run ui-test-actions@v5.3.0 (live view defaults)
+        if: matrix.action_ref == 'v5.3.0'
+        uses: ui-test-actions/ui-test-actions@v5.3.0
+        with:
+          target: ${{ matrix.target }}
+          token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
+          duration-minutes: '6'
+          transport: local
+          launch: bash ci/launch-desktop-app.sh
+          ready: bash ci/check-desktop-ready.sh
+
+      - name: Run ui-test-actions@v5 (live view defaults)
+        if: matrix.action_ref == 'v5'
+        uses: ui-test-actions/ui-test-actions@v5
         with:
           target: ${{ matrix.target }}
           token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
@@ -207,7 +216,7 @@ jobs:
           cat "$RUNNER_TEMP/live-view-report.json"
           python -c 'import json, sys; r = json.load(open(sys.argv[1])); assert r.get("ok"), r' "$RUNNER_TEMP/live-view-report.json"
           {
-            echo "### Live view consumer (${{ matrix.os }})"
+            echo "### Live view consumer (${{ matrix.os }}, @${{ matrix.action_ref }})"
             echo '```json'
             cat "$RUNNER_TEMP/live-view-report.json"
             echo '```'
