@@ -33,7 +33,7 @@ jobs:
       - name: Build the test app
         shell: bash
         run: bash ci/build-desktop-app.sh # Replace with your build command.
-      - uses: ui-test-actions/ui-test-actions@aaf7d063c28a365d2c445449d1d2ec714e066168
+      - uses: ui-test-actions/ui-test-actions@c0d454123ef437d39baaa9bcecc55311c732e222
         env:
           CONSUMER_SCENARIO: ${{ inputs.purpose }}
           UI_FIXTURE_EVENTS: ${{ runner.temp }}/fixture-events.jsonl
