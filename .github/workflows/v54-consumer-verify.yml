@@ -2,7 +2,7 @@ name: Verify v5.4.0 consumer compatibility
 on:
   push:
     branches: [acceptance/v5.4.0]
-    paths: ['.github/workflows/v54-consumer-verify.yml']
+    paths: ['.github/workflows/v54-consumer-verify.yml', 'ci/build-desktop-app.sh']
   workflow_dispatch:
 
 permissions:
