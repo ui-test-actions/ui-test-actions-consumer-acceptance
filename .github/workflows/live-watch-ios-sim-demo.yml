@@ -235,6 +235,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Pre-install Pillow so the session does not have to
+        shell: bash
+        run: python -m pip install --disable-pip-version-check Pillow==12.2.0
+
       # Only the SHA-256 digest of the session token is here; the token itself never reaches GitHub.
       - name: Serve the simulator over a Quick Tunnel with live view
         uses: ui-test-actions/ui-test-actions@v5.3.0
@@ -246,6 +250,25 @@ jobs:
           token-sha256: '9b593d6fbfcb7d8634a939c2fbf5fbe5c8512425e6d0a8529a0829b958331550'
           duration-minutes: '60'
           startup-timeout-seconds: '1200'
+          transport: cloudflare-quick
+          live-view: 'true'
+          launch: bash ${{ runner.temp }}/wiki-ios/launch.sh
+          ready: bash ${{ runner.temp }}/wiki-ios/ready.sh
+
+      # Cloudflare Quick Tunnels are rate limited and sometimes never register an edge on the first try. If the first
+      # session could not be reached, try once more in the same job so a transient tunnel failure does not throw away
+      # the build and the booted simulator.
+      - name: Serve the simulator again after a transport failure
+        if: failure()
+        uses: ui-test-actions/ui-test-actions@v5.3.0
+        with:
+          target: ios
+          device: ${{ env.IOS_SIM_UDID }}
+          ios-axe-path: ${{ env.IOS_AXE }}
+          app-ids: ${{ env.WIKI_BUNDLE_ID }}
+          token-sha256: '9b593d6fbfcb7d8634a939c2fbf5fbe5c8512425e6d0a8529a0829b958331550'
+          duration-minutes: '60'
+          startup-timeout-seconds: '900'
           transport: cloudflare-quick
           live-view: 'true'
           launch: bash ${{ runner.temp }}/wiki-ios/launch.sh
