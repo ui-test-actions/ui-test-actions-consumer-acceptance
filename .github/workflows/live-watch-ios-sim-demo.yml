@@ -247,7 +247,7 @@ jobs:
           device: ${{ env.IOS_SIM_UDID }}
           ios-axe-path: ${{ env.IOS_AXE }}
           app-ids: ${{ env.WIKI_BUNDLE_ID }}
-          token-sha256: '9b593d6fbfcb7d8634a939c2fbf5fbe5c8512425e6d0a8529a0829b958331550'
+          token-sha256: 'b16ef4e935399ce23d0b8212d14dcbdf9b25fa8a6eb222d7fb40aa911c2b3b47'
           duration-minutes: '60'
           startup-timeout-seconds: '1200'
           transport: cloudflare-quick
@@ -266,7 +266,7 @@ jobs:
           device: ${{ env.IOS_SIM_UDID }}
           ios-axe-path: ${{ env.IOS_AXE }}
           app-ids: ${{ env.WIKI_BUNDLE_ID }}
-          token-sha256: '9b593d6fbfcb7d8634a939c2fbf5fbe5c8512425e6d0a8529a0829b958331550'
+          token-sha256: 'b16ef4e935399ce23d0b8212d14dcbdf9b25fa8a6eb222d7fb40aa911c2b3b47'
           duration-minutes: '60'
           startup-timeout-seconds: '900'
           transport: cloudflare-quick
