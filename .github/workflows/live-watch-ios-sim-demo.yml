@@ -41,6 +41,9 @@ jobs:
           git -C "$work/source" checkout --detach FETCH_HEAD
           test "$(git -C "$work/source" rev-parse HEAD)" = "$APP_REF"
           git -C "$work/source" log -1 --format='Building %H %ad %s'
+          # The project references a generated base configuration; upstream generates it with this script in --ci mode.
+          bash "$work/source/scripts/setup_bundle_id" ci
+          cat "$work/source/Configurations/OpenSourceDebug.xcconfig"
 
       - name: Build Wikipedia for the iOS Simulator (no signing)
         shell: bash
