@@ -1,0 +1,236 @@
+name: Verify v5.4.2 consumer compatibility
+on:
+  push:
+    branches: [acceptance/v5.4.2]
+    paths: ['.github/workflows/v542-consumer-verify.yml', 'ci/build-desktop-app.sh']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-view-consumer:
+    name: Live view consumer (${{ matrix.os }}, @${{ matrix.action_ref }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+        action_ref: [v5.4.2, v5]
+        include:
+          - os: ubuntu-24.04
+            target: linux
+          - os: windows-2025
+            target: windows
+          - os: macos-15
+            target: macos
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Checkout ui-test-actions SDK at the action's release ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ matrix.action_ref }}
+          path: _uita_sdk
+          persist-credentials: false
+
+      - name: Build consumer desktop fixture
+        shell: bash
+        run: bash ci/build-desktop-app.sh
+
+      - name: Start self-closing live view verifier
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, os, secrets
+          from pathlib import Path
+          tok = secrets.token_hex(32)
+          sha = hashlib.sha256(tok.encode("ascii")).hexdigest()
+          print(f"::add-mask::{tok}")
+          tf = Path(os.environ["RUNNER_TEMP"]) / "consumer-tok.txt"
+          tf.write_text(tok, encoding="utf-8")
+          os.chmod(tf, 0o600)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"CONSUMER_TOKEN_SHA256={sha}\n")
+          PY
+          python - "$RUNNER_TEMP/live-view-report.json" "$RUNNER_TEMP/consumer-tok.txt" <<'PY' > "$RUNNER_TEMP/live-view-verifier.log" 2>&1 &
+          import json, os, statistics, sys, threading, time, urllib.error, urllib.request
+          from pathlib import Path
+          sys.path.insert(0, str(Path("_uita_sdk").resolve()))
+          from agent import ClientError
+          from ui_sdk import LiveUI
+
+          out_path, token_file = Path(sys.argv[1]), Path(sys.argv[2])
+          token = token_file.read_text(encoding="utf-8").strip()
+          runner_temp = Path(os.environ["RUNNER_TEMP"])
+          report = {"ok": False, "checks": {}, "errors": []}
+
+          def check(name, ok, **detail):
+              report["checks"][name] = {"ok": bool(ok), **detail}
+
+          conn_file, base = None, None
+          deadline = time.monotonic() + 300.0
+          while conn_file is None and time.monotonic() < deadline:
+              for cf in sorted(runner_temp.glob("ui-session-*/connection.json")):
+                  try:
+                      cand = str(json.loads(cf.read_text(encoding="utf-8")).get("url") or "").rstrip("/")
+                      request = urllib.request.Request(f"{cand}/v1/health", headers={"Authorization": f"Bearer {token}"})
+                      with urllib.request.urlopen(request, timeout=5) as response:
+                          if response.status == 200:
+                              conn_file, base = cf, cand
+                              break
+                  except Exception:
+                      pass
+              time.sleep(1.0)
+
+          if conn_file is None:
+              report["errors"].append("Timed out waiting for connection.json")
+              out_path.write_text(json.dumps(report, indent=2))
+              raise SystemExit(1)
+
+          ui = commands_ui = None
+          try:
+              ui = LiveUI.open(conn_file, token_file, timeout=30, retries=2)
+              commands_ui = LiveUI.open(conn_file, token_file, timeout=30, retries=2)
+              caps = ui.capabilities()
+              live_caps = caps.get("live") or {}
+              check("capabilities", "screenshot.capture" in (caps.get("commands") or []) and live_caps.get("enabled") is True
+                    and live_caps.get("max_viewers") == 4, target=caps.get("target"), live=live_caps)
+
+              before = ui.live_status()
+              check("idle_without_viewer", before.get("viewers") == 0 and before.get("capturing") is False,
+                    status={k: before.get(k) for k in ("viewers", "capturing", "seq")})
+
+              # The token is accepted only in the Authorization header, never in the query string.
+              unauthenticated = {}
+              for name, url in (("no_token", f"{base}/v2/live/frame?viewer=probe&wait=0"),
+                                ("query_token", f"{base}/v2/live/frame?viewer=probe&wait=0&token={token}&access_token={token}")):
+                  try:
+                      with urllib.request.urlopen(url, timeout=10) as response:
+                          unauthenticated[name] = response.status
+                  except urllib.error.HTTPError as error:
+                      unauthenticated[name] = error.code
+              check("bearer_only", all(code == 401 for code in unauthenticated.values()), statuses=unauthenticated)
+
+              try:
+                  ui.live_input("not-a-hold", "pointer.click", x=5, y=5)
+                  check("input_requires_takeover", False, status=200)
+              except ClientError as error:
+                  check("input_requires_takeover", error.status == 423, status=error.status, code=error.code)
+
+              # Automation commands continue while a viewer is watching.
+              durations, failures = [], []
+              stop = threading.Event()
+              def commands():
+                  while not stop.is_set():
+                      started = time.perf_counter()
+                      try:
+                          shot = commands_ui.screenshot()
+                          if not shot.startswith(b"\x89PNG"):
+                              failures.append("not a PNG")
+                      except Exception as exc:
+                          failures.append(f"{type(exc).__name__}: {exc}")
+                      durations.append((time.perf_counter() - started) * 1000)
+                      time.sleep(0.25)
+              worker = threading.Thread(target=commands, daemon=True)
+
+              frames, keys, sizes, during = 0, 0, [], {}
+              started = time.monotonic()
+              worker.start()
+              for meta, image in ui.watch(seconds=12, fps=8, edge=960):
+                  frames += 1
+                  keys += meta.get("kind") == "key"
+                  sizes.append(len(image))
+                  if not during:
+                      during = ui.live_status()
+              elapsed = time.monotonic() - started
+              stop.set()
+              worker.join(30)
+              check("frames_delivered", keys >= 1 and during.get("capturing") is True and during.get("viewers") == 1,
+                    frames=frames, keyframes=keys, seconds=round(elapsed, 1), fps=round(frames / elapsed, 2),
+                    mean_bytes=round(statistics.mean(sizes)) if sizes else 0,
+                    status={k: during.get(k) for k in ("viewers", "capturing", "fps", "last_capture_ms")})
+              check("commands_while_watching", durations and not failures, count=len(durations), failures=failures[:3],
+                    p50_ms=round(statistics.median(durations), 1) if durations else None,
+                    max_ms=round(max(durations), 1) if durations else None)
+
+              after = {}
+              for _ in range(40):
+                  after = ui.live_status()
+                  if after.get("viewers") == 0 and after.get("capturing") is False:
+                      break
+                  time.sleep(0.25)
+              check("capture_stops_after_viewer", after.get("viewers") == 0 and after.get("capturing") is False,
+                    status={k: after.get(k) for k in ("viewers", "capturing", "seq")})
+
+              # v5.4.2 contracts, as an external consumer sees them through the published SDK.
+              try:
+                  commands_ui.action("element.click", {"id": "e1"})
+                  check("error_text_names_field", False, status=200)
+              except ClientError as error:
+                  check("error_text_names_field", error.status == 400 and "params.id incomplete_reference" in str(error),
+                        status=error.status, text=str(error))  # #112
+              try:
+                  commands_ui.action("element.scroll", {"ref": "@e99999", "direction": "down"})
+                  check("scroll_honours_ref", False, status=200)  # v5.3.0 ignored the ref and scrolled the screen
+              except ClientError as error:
+                  check("scroll_honours_ref", error.status in (404, 409), status=error.status, code=error.code)  # #120
+
+              shot = ui.screenshot()
+              check("screenshot_after", shot.startswith(b"\x89PNG"), bytes=len(shot))
+              report["ok"] = all(c["ok"] for c in report["checks"].values())
+          except Exception as exc:
+              report["errors"].append(f"{type(exc).__name__}: {exc}")
+          finally:
+              out_path.write_text(json.dumps(report, indent=2))
+              if ui is not None:
+                  try:
+                      ui.close_session()
+                  except Exception:
+                      pass
+          PY
+
+      # `uses:` cannot take an expression, so each published ref gets its own step.
+      - name: Run ui-test-actions@v5.4.2 (live view defaults)
+        if: matrix.action_ref == 'v5.4.2'
+        uses: ui-test-actions/ui-test-actions@v5.4.2
+        with:
+          target: ${{ matrix.target }}
+          token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
+          duration-minutes: '6'
+          transport: local
+          launch: bash ci/launch-desktop-app.sh
+          ready: bash ci/check-desktop-ready.sh
+
+      - name: Run ui-test-actions@v5 (live view defaults)
+        if: matrix.action_ref == 'v5'
+        uses: ui-test-actions/ui-test-actions@v5
+        with:
+          target: ${{ matrix.target }}
+          token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
+          duration-minutes: '6'
+          transport: local
+          launch: bash ci/launch-desktop-app.sh
+          ready: bash ci/check-desktop-ready.sh
+
+      - name: Assert live view consumer report passed
+        if: always()
+        shell: bash
+        run: |
+          cat "$RUNNER_TEMP/live-view-verifier.log" || true
+          cat "$RUNNER_TEMP/live-view-report.json"
+          python -c 'import json, sys; r = json.load(open(sys.argv[1])); assert r.get("ok"), r' "$RUNNER_TEMP/live-view-report.json"
+          {
+            echo "### Live view consumer (${{ matrix.os }}, @${{ matrix.action_ref }})"
+            echo '```json'
+            cat "$RUNNER_TEMP/live-view-report.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
