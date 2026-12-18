@@ -1,7 +1,7 @@
-name: Verify v5.6.0 consumer compatibility
+name: Verify v5.7.0 consumer compatibility
 on:
   push:
-    branches: [acceptance/v5.6.0]
+    branches: [acceptance/v5.7.0]
     paths: ['.github/workflows/v560-consumer-verify.yml', 'ci/build-desktop-app.sh']
   workflow_dispatch:
 
@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
-        action_ref: [v5.6.0, v5]
+        action_ref: [v5.7.0, v5]
         include:
           - os: ubuntu-24.04
             target: linux
@@ -171,7 +171,7 @@ jobs:
               check("capture_stops_after_viewer", after.get("viewers") == 0 and after.get("capturing") is False,
                     status={k: after.get(k) for k in ("viewers", "capturing", "seq")})
 
-              # v5.6.0 contracts, as an external consumer sees them through the published SDK.
+              # v5.7.0 contracts, as an external consumer sees them through the published SDK.
               try:
                   commands_ui.action("element.click", {"id": "e1"})
                   check("error_text_names_field", False, status=200)
@@ -199,9 +199,9 @@ jobs:
           PY
 
       # `uses:` cannot take an expression, so each published ref gets its own step.
-      - name: Run ui-test-actions@v5.6.0 (live view defaults)
-        if: matrix.action_ref == 'v5.6.0'
-        uses: ui-test-actions/ui-test-actions@v5.6.0
+      - name: Run ui-test-actions@v5.7.0 (live view defaults)
+        if: matrix.action_ref == 'v5.7.0'
+        uses: ui-test-actions/ui-test-actions@v5.7.0
         with:
           target: ${{ matrix.target }}
           token-sha256: ${{ env.CONSUMER_TOKEN_SHA256 }}
